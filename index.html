@@ -1,0 +1,1215 @@
+<!DOCTYPE html>
+<!--
+COMMENT UTILISER (1 min)
+1) Renseignez vos BTC et votre PRU dans la colonne gauche, choisissez EUR/USD.
+2) Le dashboard calcule PnL, niveaux clés, score décisionnel (probabiliste) et scénarios.
+3) Ajustez timeframe + indicateurs, créez des alertes, activez les notifications, puis cliquez “Rafraîchir”.
+4) L’application fonctionne en mode live API uniquement (pas de données simulées).
+5) Important: ceci n’est PAS un conseil financier.
+
+SOURCES API UTILISÉES (et alternatives)
+- CoinGecko (spot, vol, variation, conversion EUR/USD): https://api.coingecko.com/api/v3/simple/price
+  Alternative: Binance ticker + forex API (exchangerate.host)
+- Binance Spot (OHLC, carnet): https://api.binance.com/api/v3/klines , /depth
+  Alternative: Coinbase candles / Kraken OHLC
+- Binance Futures (Open Interest, Funding): https://fapi.binance.com/fapi/v1/openInterest , /premiumIndex
+  Alternative: Bybit public endpoints
+- Fear & Greed: https://api.alternative.me/fng/
+  Alternative: module sentiment local (news collée)
+- News (option API key): GNews https://gnews.io/api/v4/search
+  Alternative: analyse NLP locale via champ “Coller une news”
+-->
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BTC Institutional Cockpit</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <style>
+    :root {
+      --bg: #0a0b0d;
+      --bg-card: #12151a;
+      --bg-soft: #171b22;
+      --text: #e8edf3;
+      --muted: #97a3b3;
+      --line: #242b36;
+      --ok: #2dcc8f;
+      --warn: #f2b84b;
+      --bad: #ef5a6f;
+      --accent: #5ea7ff;
+      --shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, #141a24 0%, var(--bg) 35%);
+      color: var(--text);
+      font-family: "Inter", "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+    }
+    .app {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      min-height: 100vh;
+    }
+    header {
+      border-bottom: 1px solid var(--line);
+      background: rgba(10, 11, 13, 0.75);
+      backdrop-filter: blur(8px);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .header-inner {
+      display: grid;
+      grid-template-columns: 1fr auto auto auto;
+      gap: 14px;
+      align-items: center;
+      padding: 12px 18px;
+    }
+    .price-box { display: flex; flex-direction: column; }
+    .price-main { font-size: 1.25rem; font-weight: 700; letter-spacing: 0.2px; }
+    .price-sub { color: var(--muted); font-size: 0.85rem; }
+    .pill {
+      background: var(--bg-soft);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.82rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.bad { background: var(--bad); }
+    .dot.warn { background: var(--warn); }
+    button, input, select, textarea {
+      background: var(--bg-soft);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 0.9rem;
+      transition: 0.18s ease;
+    }
+    button:hover { border-color: #344055; transform: translateY(-1px); cursor: pointer; }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(94, 167, 255, 0.2);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 320px minmax(520px, 1fr) 360px;
+      gap: 14px;
+      padding: 14px;
+    }
+    .card {
+      background: linear-gradient(180deg, #131820 0%, #10141a 100%);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .card h3 {
+      margin: 0 0 10px;
+      font-size: 0.95rem;
+      color: #d7e2f1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+    .kv { display: flex; justify-content: space-between; font-size: 0.86rem; padding: 4px 0; }
+    .kv span:last-child { font-weight: 600; }
+    .ok { color: var(--ok); }
+    .bad { color: var(--bad); }
+    .warn { color: var(--warn); }
+    .chart-wrap { min-height: 520px; display: grid; grid-template-rows: auto 1fr; gap: 10px; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      padding-bottom: 8px; border-bottom: 1px dashed var(--line);
+    }
+    .toolbar .active { border-color: var(--accent); color: #d4e7ff; }
+    #chart { width: 100%; height: 460px; position: relative; }
+    #chart .tv-lightweight-charts { border-radius: 12px; overflow: hidden; }
+    .score-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+      margin: 6px 0;
+      font-size: 0.86rem;
+    }
+    .bar {
+      width: 100%; height: 7px; border-radius: 99px;
+      background: #1d2330; overflow: hidden;
+      margin-top: 4px;
+    }
+    .bar > i {
+      display: block; height: 100%;
+      background: linear-gradient(90deg, #456fff, #5ea7ff 55%, #7ad0ff);
+    }
+    .tiny { font-size: 0.76rem; }
+    .error { color: #ff8695; font-size: 0.8rem; min-height: 16px; }
+    .badge {
+      display: inline-block;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .footer-note {
+      margin-top: 8px;
+      padding: 8px;
+      background: rgba(239, 90, 111, 0.08);
+      border: 1px solid rgba(239, 90, 111, 0.35);
+      border-radius: 10px;
+      font-size: 0.8rem;
+      line-height: 1.35;
+    }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    textarea { width: 100%; min-height: 66px; resize: vertical; }
+
+    @media (max-width: 1200px) {
+      .layout { grid-template-columns: 1fr; }
+      .chart-wrap { min-height: 480px; }
+      #chart { height: 380px; }
+      .header-inner { grid-template-columns: 1fr; align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="header-inner">
+        <div class="price-box">
+          <div class="price-main" id="priceMain">BTC --</div>
+          <div class="price-sub" id="priceSub">Chargement des marchés...</div>
+        </div>
+        <div class="pill" id="riskPill"><span class="dot warn"></span><span>État: neutre</span></div>
+        <div class="pill" id="apiPill"><span class="dot warn"></span><span>API: initialisation...</span></div>
+        <button id="refreshBtn">Rafraîchir</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside>
+        <div class="card">
+          <h3>Portefeuille</h3>
+          <div class="grid-2">
+            <div><label class="tiny">BTC détenus</label><input id="holdings" type="number" step="0.00000001" min="0"/></div>
+            <div><label class="tiny">PRU</label><input id="pru" type="number" step="0.01" min="0"/></div>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label class="tiny">Devise PRU</label>
+              <select id="pruCurrency"><option>EUR</option><option>USD</option></select>
+            </div>
+            <div>
+              <label class="tiny">Devise de référence</label>
+              <select id="refCurrency"><option>EUR</option><option>USD</option></select>
+            </div>
+          </div>
+          <div class="error" id="portfolioError"></div>
+          <div id="pnlBox"></div>
+        </div>
+
+        <div class="card">
+          <h3>Alertes & Notifications</h3>
+          <div class="grid-2">
+            <select id="alertType">
+              <option value="priceAbove">Prix &gt; X</option>
+              <option value="priceBelow">Prix &lt; X</option>
+              <option value="rsiBelow">RSI &lt; Y</option>
+              <option value="cmeTouch">Gap CME touché</option>
+            </select>
+            <input id="alertValue" type="number" step="0.01" placeholder="Valeur" />
+          </div>
+          <div class="row" style="margin-top:8px;">
+            <button id="addAlertBtn">Ajouter</button>
+            <button id="notifBtn">Activer notif</button>
+          </div>
+          <div id="alertsList" class="tiny muted" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Réglages</h3>
+          <label class="tiny">API Key News (GNews, optionnel)</label>
+          <input id="newsApiKey" type="password" placeholder="clé API optionnelle" />
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label class="tiny">Refresh</label>
+              <select id="refreshInterval"><option value="10">10s</option><option value="30">30s</option><option value="60">60s</option></select>
+            </div>
+            <div>
+              <label class="tiny">Mode</label>
+              <select id="uiMode"><option value="simple">Simple</option><option value="pro">Pro</option></select>
+            </div>
+          </div>
+          <div class="row" style="margin-top:8px;">
+            <button id="exportBtn">Export JSON</button>
+            <button id="importBtn">Import JSON</button>
+            <input id="importFile" type="file" accept="application/json" style="display:none;" />
+          </div>
+        </div>
+      </aside>
+
+      <main>
+        <div class="card chart-wrap">
+          <div class="toolbar">
+            <span class="badge">Timeframes</span>
+            <button class="tf active" data-tf="15m">15m</button>
+            <button class="tf" data-tf="1h">1h</button>
+            <button class="tf" data-tf="4h">4h</button>
+            <button class="tf" data-tf="1d">1D</button>
+            <button class="tf" data-tf="1w">1W</button>
+            <span class="badge">Indicateurs</span>
+            <button class="ind active" data-ind="ema">EMA</button>
+            <button class="ind active" data-ind="sma">SMA</button>
+            <button class="ind" data-ind="bb">BB</button>
+            <button class="ind" data-ind="fib">Fib</button>
+            <button id="autoFibBtn">Fib auto</button>
+          </div>
+          <div id="chart"></div>
+          <div class="tiny muted" id="chartMeta"></div>
+        </div>
+
+        <div class="card">
+          <h3>Forecast pragmatique</h3>
+          <div class="row">
+            <button class="backtest" data-days="90">Backtest 90j</button>
+            <button class="backtest" data-days="180">Backtest 180j</button>
+            <button class="backtest" data-days="365">Backtest 365j</button>
+          </div>
+          <div id="forecastBox" style="margin-top:8px;"></div>
+        </div>
+      </main>
+
+      <aside>
+        <div class="card">
+          <h3>Decision Engine (0–100)</h3>
+          <div id="scoreBoard"></div>
+          <div id="decisionBox" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Microstructure & Dérivés</h3>
+          <div id="derivativesBox"></div>
+        </div>
+
+        <div class="card">
+          <h3>CME Gap (proxy)</h3>
+          <div id="cmeBox"></div>
+        </div>
+
+        <div class="card">
+          <h3>Sentiment / Macro</h3>
+          <textarea id="newsPaste" placeholder="Collez un titre/news ici pour score local NLP..."></textarea>
+          <button id="analyzeNewsBtn" style="margin-top:8px;">Analyser texte</button>
+          <div id="sentimentBox" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="footer-note">
+          ⚖️ Avertissement légal: outil d’analyse et de visualisation uniquement. <b>Ce n’est pas un conseil financier.</b>
+          Toute décision d’investissement reste votre responsabilité.
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const STORAGE_KEY = "btc_institutional_cockpit_v1";
+      const defaultState = {
+        holdings: 0,
+        pru: 0,
+        pruCurrency: "EUR",
+        refCurrency: "EUR",
+        refreshInterval: 30,
+        timeframe: "15m",
+        uiMode: "simple",
+        indicators: { ema: true, sma: true, bb: false, fib: false },
+        alerts: [],
+        apiKeys: { gnews: "" },
+        lastNewsSentiment: null
+      };
+
+      const state = loadState();
+      const runtime = {
+        timer: null,
+        chart: null,
+        series: { candles: null, overlays: [], bb: [], fib: [] },
+        data: null,
+        rates: { usdToEur: 0.92, eurToUsd: 1.08 },
+        demoMode: false,
+        apiHealth: "warn",
+        prevOI: null,
+        cme: [],
+        controller: null
+      };
+
+      const els = {
+        priceMain: id("priceMain"), priceSub: id("priceSub"), riskPill: id("riskPill"), apiPill: id("apiPill"), refreshBtn: id("refreshBtn"),
+        holdings: id("holdings"), pru: id("pru"), pruCurrency: id("pruCurrency"), refCurrency: id("refCurrency"), portfolioError: id("portfolioError"), pnlBox: id("pnlBox"),
+        alertType: id("alertType"), alertValue: id("alertValue"), addAlertBtn: id("addAlertBtn"), notifBtn: id("notifBtn"), alertsList: id("alertsList"),
+        newsApiKey: id("newsApiKey"), refreshInterval: id("refreshInterval"), uiMode: id("uiMode"), exportBtn: id("exportBtn"), importBtn: id("importBtn"), importFile: id("importFile"),
+        chartMeta: id("chartMeta"), scoreBoard: id("scoreBoard"), decisionBox: id("decisionBox"), derivativesBox: id("derivativesBox"), cmeBox: id("cmeBox"),
+        sentimentBox: id("sentimentBox"), newsPaste: id("newsPaste"), analyzeNewsBtn: id("analyzeNewsBtn"), forecastBox: id("forecastBox"), autoFibBtn: id("autoFibBtn")
+      };
+
+      init();
+
+      function init() {
+        bindInputs();
+        initChart();
+        syncInputs();
+        refreshAll(true);
+        restartTimer();
+      }
+
+      function id(x) { return document.getElementById(x); }
+      function fmt(v, d = 2) { return Number(v).toLocaleString("fr-FR", { maximumFractionDigits: d, minimumFractionDigits: d }); }
+      function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+      function saveState() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+      function loadState() {
+        try {
+          const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+          return {
+            ...defaultState,
+            ...raw,
+            indicators: { ...defaultState.indicators, ...(raw.indicators || {}) },
+            apiKeys: { ...defaultState.apiKeys, ...(raw.apiKeys || {}) }
+          };
+        } catch {
+          return {
+            ...defaultState,
+            indicators: { ...defaultState.indicators },
+            apiKeys: { ...defaultState.apiKeys }
+          };
+        }
+      }
+
+      function bindInputs() {
+        els.holdings.addEventListener("input", () => updatePortfolioState());
+        els.pru.addEventListener("input", () => updatePortfolioState());
+        els.pruCurrency.addEventListener("change", () => updatePortfolioState());
+        els.refCurrency.addEventListener("change", () => updatePortfolioState());
+        els.refreshInterval.addEventListener("change", () => { state.refreshInterval = Number(els.refreshInterval.value); saveState(); restartTimer(); });
+        els.uiMode.addEventListener("change", () => { state.uiMode = els.uiMode.value; saveState(); renderPanels(); });
+        els.newsApiKey.addEventListener("change", () => { state.apiKeys.gnews = els.newsApiKey.value.trim(); saveState(); });
+        els.refreshBtn.addEventListener("click", () => refreshAll(true));
+        els.addAlertBtn.addEventListener("click", addAlert);
+        els.notifBtn.addEventListener("click", enableNotifications);
+        els.exportBtn.addEventListener("click", exportJSON);
+        els.importBtn.addEventListener("click", () => els.importFile.click());
+        els.importFile.addEventListener("change", importJSON);
+        els.analyzeNewsBtn.addEventListener("click", () => {
+          state.lastNewsSentiment = localNewsSentiment(els.newsPaste.value || "");
+          saveState();
+          renderSentiment(runtime.data?.fearGreed, runtime.data?.newsTitles || []);
+        });
+        document.querySelectorAll(".tf").forEach(btn => btn.addEventListener("click", () => {
+          document.querySelectorAll(".tf").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.timeframe = btn.dataset.tf;
+          saveState();
+          refreshAll(true);
+        }));
+        document.querySelectorAll(".ind").forEach(btn => btn.addEventListener("click", () => {
+          const k = btn.dataset.ind;
+          state.indicators[k] = !state.indicators[k];
+          btn.classList.toggle("active", state.indicators[k]);
+          saveState();
+          renderChart(runtime.data?.candles || []);
+        }));
+        els.autoFibBtn.addEventListener("click", () => {
+          state.indicators.fib = true;
+          document.querySelector('.ind[data-ind="fib"]').classList.add("active");
+          saveState();
+          renderChart(runtime.data?.candles || []);
+        });
+        document.querySelectorAll(".backtest").forEach(btn => btn.addEventListener("click", () => {
+          const days = Number(btn.dataset.days);
+          runBacktest(days);
+        }));
+      }
+
+      function syncInputs() {
+        els.holdings.value = state.holdings;
+        els.pru.value = state.pru;
+        els.pruCurrency.value = state.pruCurrency;
+        els.refCurrency.value = state.refCurrency;
+        els.refreshInterval.value = String(state.refreshInterval);
+        els.uiMode.value = state.uiMode;
+        els.newsApiKey.value = state.apiKeys.gnews || "";
+        document.querySelectorAll(".tf").forEach(b => b.classList.toggle("active", b.dataset.tf === state.timeframe));
+        document.querySelectorAll(".ind").forEach(b => b.classList.toggle("active", state.indicators[b.dataset.ind]));
+      }
+
+      async function refreshAll(manual = false) {
+        if (runtime.controller) runtime.controller.abort();
+        runtime.controller = new AbortController();
+        setApiStatus("warn", "API: mise à jour...");
+        try {
+          const data = await fetchMarketData(runtime.controller.signal);
+          runtime.data = data;
+          runtime.demoMode = false;
+          runtime.apiHealth = data.apiHealth || "ok";
+          updateHeader(data);
+          renderChart(data.candles);
+          renderPanels();
+          checkAlerts();
+          const src = data.marketSource ? ` (${data.marketSource})` : "";
+          setApiStatus(runtime.apiHealth, `API: live${src}`);
+          if (manual) flash(els.refreshBtn);
+        } catch (e) {
+          if (e.name === "AbortError") return;
+          setApiStatus("bad", "API: erreur critique");
+          const fileHint = location.protocol === "file:" ? "Astuce: ouvrez via http://localhost pour éviter le blocage CORS." : "Vérifiez votre connexion puis rafraîchissez.";
+          els.priceSub.textContent = `Erreur réseau/API. ${fileHint}`;
+        }
+      }
+
+      function restartTimer() {
+        if (runtime.timer) clearInterval(runtime.timer);
+        runtime.timer = setInterval(() => refreshAll(false), Math.max(10, state.refreshInterval) * 1000);
+      }
+
+      function setApiStatus(level, text) {
+        els.apiPill.innerHTML = `<span class="dot ${level}"></span><span>${text}</span>`;
+      }
+
+      async function fetchMarketData(signal) {
+        const tfMap = { "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w" };
+        const interval = tfMap[state.timeframe] || "1h";
+
+        const [spot, klinesRes, depth, oi, funding, fearGreed, news] = await Promise.all([
+          safeFetch(async () => fetchJSON("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,eur&include_24hr_change=true&include_24hr_vol=true", signal)),
+          fetchKlines(interval, signal),
+          safeFetch(async () => fetchJSON("https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=20", signal)),
+          safeFetch(async () => fetchJSON("https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT", signal)),
+          safeFetch(async () => fetchJSON("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT", signal)),
+          safeFetch(async () => fetchJSON("https://api.alternative.me/fng/?limit=1", signal)),
+          safeFetch(async () => fetchNews(signal))
+        ]);
+
+        if (!klinesRes || !klinesRes.candles?.length) {
+          throw new Error("Données marché indisponibles");
+        }
+
+        const candles = klinesRes.candles;
+        const lastClose = candles[candles.length - 1]?.close || null;
+
+        const btc = spot?.bitcoin || null;
+        if (btc?.usd && btc?.eur) {
+          runtime.rates.usdToEur = btc.eur / btc.usd;
+          runtime.rates.eurToUsd = btc.usd / btc.eur;
+        }
+
+        const spotUsd = btc?.usd ?? lastClose ?? 0;
+        const spotEur = btc?.eur ?? (spotUsd * runtime.rates.usdToEur);
+        const fallback24h = !btc ? compute24hFromCandles(candles) : null;
+        const ch24 = btc
+          ? (state.refCurrency === "EUR" ? btc.eur_24h_change : btc.usd_24h_change)
+          : (fallback24h?.ch24 ?? null);
+        const vol24Base = btc
+          ? (state.refCurrency === "EUR" ? btc.eur_24h_vol : btc.usd_24h_vol)
+          : (fallback24h?.vol24Usd ?? null);
+        const vol24 = vol24Base !== null
+          ? vol24Base * (state.refCurrency === "EUR" ? runtime.rates.usdToEur : 1)
+          : null;
+
+        const indicators = computeIndicators(candles);
+        const cme = detectCMEGapProxy(candles);
+        runtime.cme = cme;
+
+        const payload = {
+          now: Date.now(),
+          spotUsd,
+          spotEur,
+          ch24,
+          vol24,
+          candles,
+          indicators,
+          depth,
+          openInterest: oi ? Number(oi.openInterest) : null,
+          fundingRate: funding ? Number(funding.lastFundingRate) : null,
+          fearGreed: fearGreed?.data?.[0] ? Number(fearGreed.data[0].value) : null,
+          newsTitles: Array.isArray(news) ? news : [],
+          marketSource: klinesRes.source,
+          apiHealth: klinesRes.source === "binance" ? "ok" : "warn"
+        };
+        return payload;
+      }
+
+      async function fetchKlines(interval, signal) {
+        const attempts = [
+          {
+            source: "binance",
+            fetch: () => fetchJSON(`https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${interval}&limit=500`, signal),
+            map: mapBinanceKlines
+          },
+          {
+            source: "kraken",
+            fetch: () => fetchJSON(`https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=${mapKrakenInterval(interval)}`, signal),
+            map: mapKrakenOHLC
+          },
+          {
+            source: "bitfinex",
+            fetch: () => fetchJSON(`https://api-pub.bitfinex.com/v2/candles/trade:${mapBitfinexInterval(interval)}:tBTCUSD/hist?limit=500`, signal),
+            map: mapBitfinexCandles
+          }
+        ];
+
+        for (const a of attempts) {
+          const res = await safeFetch(async () => a.fetch());
+          const candles = res ? a.map(res) : [];
+          const cleaned = (candles || []).filter(c => Number.isFinite(c.time) && Number.isFinite(c.open) && Number.isFinite(c.close));
+          cleaned.sort((x, y) => x.time - y.time);
+          if (cleaned.length) return { candles: cleaned, source: a.source };
+        }
+        return null;
+      }
+
+      function mapBinanceKlines(klines) {
+        if (!Array.isArray(klines)) return [];
+        return klines.map(k => ({
+          time: Math.floor(k[0] / 1000),
+          open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5]
+        }));
+      }
+
+      function mapKrakenOHLC(res) {
+        const result = res?.result || {};
+        const key = Object.keys(result).find(k => k !== "last");
+        const rows = key ? result[key] : [];
+        if (!Array.isArray(rows)) return [];
+        return rows.map(r => ({
+          time: Number(r[0]),
+          open: +r[1], high: +r[2], low: +r[3], close: +r[4], volume: +r[6]
+        })).slice(-500);
+      }
+
+      function mapBitfinexCandles(rows) {
+        if (!Array.isArray(rows)) return [];
+        return rows.map(r => ({
+          time: Math.floor(r[0] / 1000),
+          open: +r[1], close: +r[2], high: +r[3], low: +r[4], volume: +r[5]
+        }));
+      }
+
+      function mapKrakenInterval(tf) {
+        const m = { "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080 };
+        return m[tf] || 60;
+      }
+
+      function mapBitfinexInterval(tf) {
+        const m = { "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1D", "1w": "1W" };
+        return m[tf] || "1h";
+      }
+
+      function compute24hFromCandles(candles) {
+        if (!candles?.length) return { ch24: null, vol24Usd: null };
+        const last = candles[candles.length - 1];
+        const cutoff = last.time - 24 * 3600;
+        const recent = candles.filter(c => c.time >= cutoff);
+        if (!recent.length) return { ch24: null, vol24Usd: null };
+        const base = recent[0]?.open || recent[0]?.close || last.close;
+        const ch24 = base ? ((last.close - base) / base) * 100 : null;
+        const vol24Usd = recent.reduce((s, c) => s + (c.volume || 0) * (c.close || 0), 0);
+        return { ch24, vol24Usd };
+      }
+
+      async function fetchNews(signal) {
+        if (!state.apiKeys.gnews) return [];
+        const url = `https://gnews.io/api/v4/search?q=bitcoin&lang=fr&max=5&apikey=${encodeURIComponent(state.apiKeys.gnews)}`;
+        const res = await fetchJSON(url, signal);
+        return (res.articles || []).map(a => a.title).filter(Boolean);
+      }
+
+      async function fetchJSON(url, signal) {
+        const res = await fetch(url, { signal, headers: { "Accept": "application/json" } });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      }
+
+      async function safeFetch(fn) { try { return await fn(); } catch { return null; } }
+
+      function updateHeader(data) {
+        const p = currentRefPrice(data);
+        const ch = Number.isFinite(data.ch24) ? data.ch24 : null;
+        const vol = Number.isFinite(data.vol24) ? data.vol24 : null;
+        els.priceMain.textContent = `BTC ${fmt(p, 2)} ${state.refCurrency}`;
+        const chTxt = ch === null ? "n/d" : `${ch >= 0 ? "+" : ""}${fmt(ch, 2)}%`;
+        const volTxt = vol === null ? "n/d" : `${fmt(vol, 0)} ${state.refCurrency}`;
+        els.priceSub.textContent = `24h: ${chTxt} · Vol24h: ${volTxt}`;
+      }
+
+      function currentRefPrice(data) {
+        return state.refCurrency === "EUR" ? data.spotEur : data.spotUsd;
+      }
+
+      function updatePortfolioState() {
+        const h = Number(els.holdings.value), p = Number(els.pru.value);
+        if (h < 0 || p < 0 || Number.isNaN(h) || Number.isNaN(p)) {
+          els.portfolioError.textContent = "Entrées invalides. Valeurs positives uniquement.";
+          return;
+        }
+        els.portfolioError.textContent = "";
+        state.holdings = h;
+        state.pru = p;
+        state.pruCurrency = els.pruCurrency.value;
+        state.refCurrency = els.refCurrency.value;
+        saveState();
+        renderPanels();
+      }
+
+      function renderPanels() {
+        if (!runtime.data) return;
+        renderPortfolio();
+        renderDerivatives();
+        renderCME();
+        renderSentiment(runtime.data.fearGreed, runtime.data.newsTitles || []);
+        renderDecision();
+        renderForecast();
+      }
+
+      function convertCurrency(v, from, to) {
+        if (from === to) return v;
+        if (from === "USD" && to === "EUR") return v * runtime.rates.usdToEur;
+        if (from === "EUR" && to === "USD") return v * runtime.rates.eurToUsd;
+        return v;
+      }
+
+      function renderPortfolio() {
+        const m = runtime.data;
+        const px = currentRefPrice(m);
+        const pruRef = convertCurrency(state.pru || 0, state.pruCurrency, state.refCurrency);
+        const value = (state.holdings || 0) * px;
+        const cost = (state.holdings || 0) * pruRef;
+        const pnl = value - cost;
+        const pnlPct = cost > 0 ? (pnl / cost) * 100 : 0;
+        const levels = [1,5,10,20].map(x => ({ x, up: pruRef * (1 + x/100), dn: pruRef * (1 - x/100) }));
+
+        const atr = m.indicators.atr14.at(-1) || 0;
+        const stop = Math.max(0, px - 1.5 * atr);
+        const tp = px + 2.2 * atr;
+        const dd = cost > 0 ? ((stop - px) / px) * 100 : 0;
+
+        els.pnlBox.innerHTML = `
+          <div class="kv"><span>Valeur actuelle</span><span>${fmt(value,2)} ${state.refCurrency}</span></div>
+          <div class="kv"><span>Plus-value latente</span><span class="${pnl>=0?"ok":"bad"}">${pnl>=0?"+":""}${fmt(pnl,2)} ${state.refCurrency}</span></div>
+          <div class="kv"><span>Performance</span><span class="${pnlPct>=0?"ok":"bad"}">${pnlPct>=0?"+":""}${fmt(pnlPct,2)}%</span></div>
+          <div class="kv"><span>Scénario stop (ATR)</span><span class="warn">${fmt(stop,2)} ${state.refCurrency}</span></div>
+          <div class="kv"><span>Take-profit indicatif</span><span class="ok">${fmt(tp,2)} ${state.refCurrency}</span></div>
+          <div class="tiny muted">Drawdown estimé au stop: ${fmt(dd,2)}%</div>
+          <hr style="border:0;border-top:1px solid var(--line);margin:8px 0;">
+          ${levels.map(l => `<div class="kv"><span>PRU ±${l.x}%</span><span>${fmt(l.dn,2)} / ${fmt(l.up,2)} ${state.refCurrency}</span></div>`).join("")}
+        `;
+      }
+
+      function renderDerivatives() {
+        const oi = runtime.data.openInterest;
+        const funding = runtime.data.fundingRate;
+        let oiCh = null;
+        if (oi && runtime.prevOI) oiCh = ((oi - runtime.prevOI) / runtime.prevOI) * 100;
+        if (oi) runtime.prevOI = oi;
+
+        const depth = runtime.data.depth;
+        let imbalance = null;
+        if (depth?.bids && depth?.asks) {
+          const bidVol = depth.bids.reduce((a,b) => a + Number(b[1]), 0);
+          const askVol = depth.asks.reduce((a,b) => a + Number(b[1]), 0);
+          imbalance = ((bidVol - askVol) / Math.max(1e-9, bidVol + askVol)) * 100;
+        }
+
+        els.derivativesBox.innerHTML = `
+          <div class="kv"><span>Open Interest</span><span>${oi ? fmt(oi,2) : "n/d"}</span></div>
+          <div class="kv"><span>Variation OI</span><span class="${(oiCh||0)>=0?"ok":"bad"}">${oiCh!==null ? (oiCh>=0?"+":"")+fmt(oiCh,2)+"%" : "n/d"}</span></div>
+          <div class="kv"><span>Funding rate</span><span class="${(funding||0)>=0?"warn":"ok"}">${funding!==null ? fmt(funding*100,4)+"%" : "n/d"}</span></div>
+          <div class="kv"><span>Imbalance carnet</span><span class="${(imbalance||0)>=0?"ok":"bad"}">${imbalance!==null ? (imbalance>=0?"+":"")+fmt(imbalance,2)+"%" : "n/d"}</span></div>
+          <div class="tiny muted">Liquidations: endpoint public fiable indisponible sans clé sur la plupart des plateformes.</div>
+        `;
+      }
+
+      function detectCMEGapProxy(candles) {
+        if (!candles || candles.length < 80) return [];
+        const daily = compressToDaily(candles);
+        const gaps = [];
+        for (let i = 1; i < daily.length; i++) {
+          const prev = daily[i - 1], cur = daily[i];
+          const prevDay = new Date(prev.time * 1000).getUTCDay();
+          const curDay = new Date(cur.time * 1000).getUTCDay();
+          if (prevDay === 5 && (curDay === 0 || curDay === 1)) {
+            const gap = cur.open - prev.close;
+            const pct = (gap / prev.close) * 100;
+            if (Math.abs(pct) > 0.2) {
+              const touched = daily.slice(i).some(d => d.low <= prev.close && d.high >= prev.close);
+              gaps.push({ from: prev.close, to: cur.open, pct, touched, date: cur.time });
+            }
+          }
+        }
+        return gaps.slice(-5);
+      }
+
+      function compressToDaily(candles) {
+        const map = new Map();
+        candles.forEach(c => {
+          const d = new Date(c.time * 1000);
+          const key = `${d.getUTCFullYear()}-${d.getUTCMonth()+1}-${d.getUTCDate()}`;
+          if (!map.has(key)) map.set(key, { time: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())/1000, open: c.open, high: c.high, low: c.low, close: c.close });
+          const row = map.get(key);
+          row.high = Math.max(row.high, c.high);
+          row.low = Math.min(row.low, c.low);
+          row.close = c.close;
+        });
+        return [...map.values()];
+      }
+
+      function renderCME() {
+        const gaps = runtime.cme || [];
+        if (!gaps.length) {
+          els.cmeBox.innerHTML = `<div class="tiny muted">Aucun gap proxy significatif détecté récemment.<br/>Limite: BTC spot cote 24/7, CME ne cote pas le week-end.</div>`;
+          return;
+        }
+        els.cmeBox.innerHTML = gaps.map(g => `
+          <div class="kv"><span>${new Date(g.date*1000).toLocaleDateString("fr-FR")}</span><span class="${g.touched?"ok":"warn"}">${g.touched?"Comblé":"Non comblé"}</span></div>
+          <div class="tiny muted">${fmt(g.from,2)} → ${fmt(g.to,2)} (${g.pct>=0?"+":""}${fmt(g.pct,2)}%)</div>
+        `).join("<hr style='border:0;border-top:1px solid var(--line);margin:6px 0;'>");
+      }
+
+      function renderSentiment(fng, newsTitles) {
+        const local = state.lastNewsSentiment;
+        const remoteScore = typeof fng === "number" ? fng : null;
+        const localScore = local ? local.score : null;
+        const score = clamp(Math.round(((remoteScore ?? 50) + (localScore ?? 50)) / (remoteScore!==null && localScore!==null ? 2 : 1)), 0, 100);
+        const mode = score >= 60 ? "risk-on" : score <= 40 ? "risk-off" : "neutre";
+        els.sentimentBox.innerHTML = `
+          <div class="kv"><span>Fear & Greed</span><span>${remoteScore!==null ? remoteScore : "données indisponibles"}</span></div>
+          <div class="kv"><span>NLP local news</span><span>${localScore!==null ? localScore : "données indisponibles"}</span></div>
+          <div class="kv"><span>Sentiment combiné</span><span class="${mode==='risk-on'?'ok':mode==='risk-off'?'bad':'warn'}">${score}/100 (${mode})</span></div>
+          ${local ? `<div class='tiny muted'>Mots-clés: ${local.keywords.join(", ") || "aucun"}</div>` : ""}
+          ${(newsTitles||[]).length ? `<div class="tiny muted" style="margin-top:6px;">Flux news API: ${newsTitles.slice(0,3).map(t => `• ${escapeHtml(t)}`).join("<br>")}</div>` : `<div class="tiny muted" style="margin-top:6px;">Pas de flux news API actif.</div>`}
+        `;
+      }
+
+      function localNewsSentiment(text) {
+        const t = (text || "").toLowerCase();
+        const pos = ["hausse","adoption","etf","approbation","bull","achat","institutionnel","croissance","record"];
+        const neg = ["interdiction","ban","crash","faillite","dump","hack","guerre","inflation","récession","vente"];
+        let p = 0, n = 0;
+        const keys = [];
+        pos.forEach(w => { if (t.includes(w)) { p++; keys.push(w); } });
+        neg.forEach(w => { if (t.includes(w)) { n++; keys.push(w); } });
+        const raw = clamp(50 + (p - n) * 10, 0, 100);
+        return { score: raw, keywords: [...new Set(keys)] };
+      }
+
+      function renderDecision() {
+        const m = runtime.data;
+        const closes = m.candles.map(c => c.close);
+        const price = closes.at(-1);
+        const ema20 = m.indicators.ema20.at(-1), ema50 = m.indicators.ema50.at(-1), ema200 = m.indicators.ema200.at(-1);
+        const trend = clamp((price > ema20 ? 20 : 8) + (ema20 > ema50 ? 18 : 8) + (ema50 > ema200 ? 20 : 6), 0, 100);
+
+        const rsi = m.indicators.rsi14.at(-1) || 50;
+        const macdHist = m.indicators.macd.hist.at(-1) || 0;
+        const momentum = clamp((rsi > 50 ? 35 : 15) + clamp((macdHist * 8000), -20, 20) + (rsi < 30 ? 25 : 0) - (rsi > 75 ? 20 : 0), 0, 100);
+
+        const atr = m.indicators.atr14.at(-1) || 0;
+        const atrPct = price ? (atr / price) * 100 : 0;
+        const bbU = m.indicators.bb.upper.at(-1), bbL = m.indicators.bb.lower.at(-1);
+        const bbWidth = price ? ((bbU - bbL) / price) * 100 : 0;
+        const volatility = clamp(100 - Math.abs(atrPct - 2) * 20 - Math.abs(bbWidth - 4) * 8, 0, 100);
+
+        const oiCh = runtime.prevOI && m.openInterest ? ((m.openInterest - runtime.prevOI) / runtime.prevOI) * 100 : 0;
+        const deriv = clamp(55 - Math.max(0, (m.fundingRate || 0) * 20000) - Math.abs(oiCh) * 2, 0, 100);
+
+        const sentimentLocal = state.lastNewsSentiment?.score ?? 50;
+        const sentiment = clamp(((m.fearGreed ?? 50) * 0.6 + sentimentLocal * 0.4), 0, 100);
+
+        const nearestGap = (runtime.cme || []).filter(g => !g.touched).sort((a,b)=>Math.abs(a.to-price)-Math.abs(b.to-price))[0];
+        const gapDist = nearestGap ? Math.abs((nearestGap.to - price) / price) * 100 : 99;
+        const cmeBias = nearestGap ? clamp(100 - gapDist * 50, 0, 100) : 50;
+
+        const total = Math.round(trend*0.25 + momentum*0.2 + volatility*0.15 + deriv*0.15 + sentiment*0.15 + cmeBias*0.1);
+        const bias = total >= 67 ? "Achat" : total <= 33 ? "Vente" : "Neutre";
+        const riskMode = total >= 60 ? "risk-on" : total <= 40 ? "risk-off" : "neutre";
+        els.riskPill.innerHTML = `<span class="dot ${riskMode==='risk-on'?'ok':riskMode==='risk-off'?'bad':'warn'}"></span><span>État: ${riskMode}</span>`;
+
+        const rows = [
+          {n:"Trend", v:trend, r:"Alignement EMA20/50/200 + position prix"},
+          {n:"Momentum", v:momentum, r:"RSI(14) + MACD histogram"},
+          {n:"Volatilité", v:volatility, r:"ATR% et largeur Bollinger"},
+          {n:"Dérivés", v:deriv, r:"Funding/OI (stress)"},
+          {n:"Sentiment", v:sentiment, r:"Fear&Greed + NLP news"},
+          {n:"CME Bias", v:cmeBias, r:"Proximité gap non comblé"}
+        ];
+        els.scoreBoard.innerHTML = rows.map(r => `
+          <div class="score-row" title="${r.r}"><span>${r.n}<div class="bar"><i style="width:${r.v}%;"></i></div></span><b>${Math.round(r.v)}</b></div>
+        `).join("");
+
+        const stop = price - 1.5 * atr;
+        const tp = price + 2.2 * atr;
+        const entryLow = price - 0.7 * atr;
+        const entryHigh = price + 0.3 * atr;
+
+        els.decisionBox.innerHTML = `
+          <div class="kv"><span>Score global</span><span><b>${total}/100</b> (${bias})</span></div>
+          <div class="tiny muted">Lecture probabiliste/conditionnelle, pas d’injonction.</div>
+          <div class="kv"><span>Zone d'entrée</span><span>${fmt(entryLow,2)} - ${fmt(entryHigh,2)}</span></div>
+          <div class="kv"><span>Invalidation / Stop</span><span class="bad">${fmt(stop,2)}</span></div>
+          <div class="kv"><span>Take-profit indicatif</span><span class="ok">${fmt(tp,2)}</span></div>
+        `;
+      }
+
+      function renderForecast() {
+        const closes = runtime.data.candles.map(c => c.close);
+        if (closes.length < 50) { els.forecastBox.textContent = "Données insuffisantes."; return; }
+        const r = [];
+        for (let i = 1; i < closes.length; i++) r.push(Math.log(closes[i] / closes[i - 1]));
+        const mu = mean(r), sigma = std(r);
+        const p0 = closes.at(-1);
+
+        function scenario(days, z) {
+          const drift = (mu - 0.5*sigma*sigma) * days;
+          const vol = sigma * Math.sqrt(days);
+          return p0 * Math.exp(drift + z*vol);
+        }
+        const s7 = { bear: scenario(7,-1), base: scenario(7,0), bull: scenario(7,1) };
+        const s30 = { bear: scenario(30,-1), base: scenario(30,0), bull: scenario(30,1) };
+
+        const slope20 = linSlope(closes.slice(-20));
+        const ema20 = computeEMA(closes,20).at(-1);
+        const adv = p0 + slope20*8 + (ema20 - p0)*0.2;
+
+        els.forecastBox.innerHTML = `
+          <div class="kv"><span>7j Bear/Base/Bull</span><span>${fmt(s7.bear,2)} / ${fmt(s7.base,2)} / ${fmt(s7.bull,2)}</span></div>
+          <div class="kv"><span>30j Bear/Base/Bull</span><span>${fmt(s30.bear,2)} / ${fmt(s30.base,2)} / ${fmt(s30.bull,2)}</span></div>
+          <div class="kv"><span>Avancé (heuristique)</span><span>${fmt(adv,2)}</span></div>
+          <div class="tiny muted">Hypothèses: distribution des rendements + tendance locale + légère mean-reversion.</div>
+        `;
+      }
+
+      function runBacktest(days) {
+        const candles = runtime.data?.candles || [];
+        if (candles.length < 100) return;
+        const n = Math.min(days, candles.length - 30);
+        const segment = candles.slice(-n - 30);
+        let err = [];
+        for (let i = 20; i < segment.length - 7; i++) {
+          const closes = segment.slice(0, i+1).map(c => c.close);
+          const r = [];
+          for (let j = 1; j < closes.length; j++) r.push(Math.log(closes[j]/closes[j-1]));
+          const pred = closes.at(-1) * Math.exp(mean(r)*7);
+          const real = segment[i+7].close;
+          err.push(Math.abs((real - pred)/real) * 100);
+        }
+        const mae = mean(err);
+        const div = document.createElement("div");
+        div.className = "tiny muted";
+        div.textContent = `Backtest ${days}j: erreur moyenne 7j ≈ ${fmt(mae,2)}% (historique local).`;
+        els.forecastBox.appendChild(div);
+      }
+
+      function addAlert() {
+        const type = els.alertType.value;
+        const value = Number(els.alertValue.value || 0);
+        if (type !== "cmeTouch" && (!Number.isFinite(value) || value <= 0)) return;
+        state.alerts.push({ id: Date.now() + Math.random(), type, value, triggered: false });
+        els.alertValue.value = "";
+        saveState();
+        renderAlerts();
+      }
+
+      function renderAlerts() {
+        if (!state.alerts.length) {
+          els.alertsList.innerHTML = "Aucune alerte.";
+          return;
+        }
+        els.alertsList.innerHTML = state.alerts.map(a => `
+          <div class="kv"><span>${a.type}${a.type!=="cmeTouch"?` ${a.value}`:""}</span>
+          <span>${a.triggered?"✅":"⏳"} <button data-aid="${a.id}" class="tiny">x</button></span></div>`).join("");
+        els.alertsList.querySelectorAll("button[data-aid]").forEach(b => b.onclick = () => {
+          state.alerts = state.alerts.filter(x => String(x.id) !== b.dataset.aid);
+          saveState(); renderAlerts();
+        });
+      }
+
+      function checkAlerts() {
+        renderAlerts();
+        if (!runtime.data) return;
+        const price = currentRefPrice(runtime.data);
+        const rsi = runtime.data.indicators.rsi14.at(-1) || 50;
+        const cmeTouch = (runtime.cme || []).some(g => !g.touched && Math.abs((g.to - (runtime.data.candles.at(-1).close||price))/price)*100 < 0.2);
+        state.alerts.forEach(a => {
+          if (a.triggered) return;
+          let fire = false;
+          if (a.type === "priceAbove") fire = price > a.value;
+          if (a.type === "priceBelow") fire = price < a.value;
+          if (a.type === "rsiBelow") fire = rsi < a.value;
+          if (a.type === "cmeTouch") fire = cmeTouch;
+          if (fire) {
+            a.triggered = true;
+            notify(`Alerte BTC: ${a.type} déclenchée`);
+          }
+        });
+        saveState();
+      }
+
+      async function enableNotifications() {
+        if (!("Notification" in window)) return;
+        await Notification.requestPermission();
+      }
+      function notify(msg) {
+        if (Notification.permission === "granted") new Notification(msg);
+      }
+
+      function exportJSON() {
+        const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "btc-cockpit-config.json";
+        a.click();
+      }
+
+      function importJSON(ev) {
+        const file = ev.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(String(reader.result || "{}"));
+            Object.assign(state, defaultState, parsed);
+            state.indicators = { ...defaultState.indicators, ...(parsed.indicators || {}) };
+            state.apiKeys = { ...defaultState.apiKeys, ...(parsed.apiKeys || {}) };
+            saveState(); syncInputs(); renderPanels();
+          } catch {
+            alert("JSON invalide");
+          }
+        };
+        reader.readAsText(file);
+      }
+
+      function initChart() {
+        if (!window.LightweightCharts?.createChart) {
+          els.chartMeta.textContent = "Lib graphique non chargée (CDN bloqué).";
+          return;
+        }
+        runtime.chart = LightweightCharts.createChart(document.getElementById("chart"), {
+          layout: { background: { color: "#0e1117" }, textColor: "#9db0c7" },
+          grid: { vertLines: { color: "#1a2230" }, horzLines: { color: "#1a2230" } },
+          crosshair: { mode: 1 },
+          rightPriceScale: {
+            visible: true,
+            borderVisible: true,
+            borderColor: "#273244",
+            alignLabels: true,
+            scaleMargins: { top: 0.12, bottom: 0.18 }
+          },
+          leftPriceScale: { visible: false },
+          timeScale: { borderColor: "#273244" }
+        });
+        runtime.series.candles = addSeriesCompat("candlestick", { upColor: "#2dcc8f", downColor: "#ef5a6f", wickUpColor: "#2dcc8f", wickDownColor: "#ef5a6f", borderVisible: false, priceScaleId: "right" });
+        if (!runtime.series.candles) {
+          els.chartMeta.textContent = "Lib graphique incompatible (version CDN).";
+        }
+      }
+
+      function addSeriesCompat(kind, options) {
+        if (!runtime.chart) return null;
+        if (kind === "candlestick") {
+          if (typeof runtime.chart.addCandlestickSeries === "function") return runtime.chart.addCandlestickSeries(options);
+          if (typeof runtime.chart.addSeries === "function" && window.LightweightCharts?.CandlestickSeries) {
+            return runtime.chart.addSeries(LightweightCharts.CandlestickSeries, options);
+          }
+        }
+        if (kind === "line") {
+          if (typeof runtime.chart.addLineSeries === "function") return runtime.chart.addLineSeries(options);
+          if (typeof runtime.chart.addSeries === "function" && window.LightweightCharts?.LineSeries) {
+            return runtime.chart.addSeries(LightweightCharts.LineSeries, options);
+          }
+        }
+        return null;
+      }
+
+      function clearOverlays() {
+        if (!runtime.chart || typeof runtime.chart.removeSeries !== "function") {
+          runtime.series.overlays = [];
+          runtime.series.bb = [];
+          runtime.series.fib = [];
+          return;
+        }
+        runtime.series.overlays.forEach(s => runtime.chart.removeSeries(s));
+        runtime.series.bb.forEach(s => runtime.chart.removeSeries(s));
+        runtime.series.fib.forEach(s => runtime.chart.removeSeries(s));
+        runtime.series.overlays = [];
+        runtime.series.bb = [];
+        runtime.series.fib = [];
+      }
+
+      function renderChart(candles) {
+        if (!runtime.chart || !runtime.series.candles || !candles?.length) return;
+        runtime.series.candles.setData(candles);
+        clearOverlays();
+        const closes = candles.map(c => c.close);
+        const times = candles.map(c => c.time);
+
+        if (state.indicators.ema) {
+          [[20,"#7fb2ff"],[50,"#4e8bff"],[200,"#315dd0"]].forEach(([n,col]) => {
+            const ser = addSeriesCompat("line", { color: col, lineWidth: 1.2, priceScaleId: "right" });
+            if (!ser) return;
+            const vals = computeEMA(closes,n).map((v,i)=>({time:times[i], value:v})).filter(x => Number.isFinite(x.value));
+            ser.setData(vals);
+            runtime.series.overlays.push(ser);
+          });
+        }
+        if (state.indicators.sma) {
+          [[20,"#f2c66d"],[50,"#c39b46"],[100,"#9a7a39"]].forEach(([n,col]) => {
+            const ser = addSeriesCompat("line", { color: col, lineWidth: 1, lineStyle: 2, priceScaleId: "right" });
+            if (!ser) return;
+            const vals = computeSMA(closes,n).map((v,i)=>({time:times[i], value:v})).filter(x => Number.isFinite(x.value));
+            ser.setData(vals);
+            runtime.series.overlays.push(ser);
+          });
+        }
+        if (state.indicators.bb) {
+          const bb = computeBB(closes,20,2);
+          const up = addSeriesCompat("line", { color: "#8ab6ff", lineWidth: 1, lineStyle: 1, priceScaleId: "right" });
+          const dn = addSeriesCompat("line", { color: "#8ab6ff", lineWidth: 1, lineStyle: 1, priceScaleId: "right" });
+          if (!up || !dn) return;
+          up.setData(bb.upper.map((v,i)=>({time:times[i], value:v})).filter(x=>Number.isFinite(x.value)));
+          dn.setData(bb.lower.map((v,i)=>({time:times[i], value:v})).filter(x=>Number.isFinite(x.value)));
+          runtime.series.bb.push(up,dn);
+        }
+        if (state.indicators.fib) {
+          const fib = autoFib(candles);
+          if (fib) {
+            const lvls = [0,0.236,0.382,0.5,0.618,0.786,1,1.272,1.618];
+            lvls.forEach(l => {
+              const y = fib.high - (fib.high-fib.low)*l;
+              const s = addSeriesCompat("line", { color: l<=1?"#6ea3ff":"#5f6f8f", lineWidth: 1, lineStyle: 2, priceLineVisible: false, priceScaleId: "right" });
+              if (!s) return;
+              s.setData([{time:times[0], value:y},{time:times[times.length-1], value:y}]);
+              runtime.series.fib.push(s);
+            });
+          }
+        }
+
+        const wick = detectWick(candles.at(-1));
+        els.chartMeta.textContent = `Wick ratio: ${fmt(wick.ratio,2)} | spike-like: ${wick.spike ? "oui" : "non"} | Pivot: ${fmt(pivot(candles).p,2)} | niveaux psy: ${psychLevels(closes.at(-1)).join(" / ")}`;
+      }
+
+      function computeIndicators(candles) {
+        const close = candles.map(c => c.close), high = candles.map(c => c.high), low = candles.map(c => c.low);
+        return {
+          sma20: computeSMA(close,20), sma50: computeSMA(close,50), sma100: computeSMA(close,100), sma200: computeSMA(close,200),
+          ema20: computeEMA(close,20), ema50: computeEMA(close,50), ema100: computeEMA(close,100), ema200: computeEMA(close,200),
+          rsi14: computeRSI(close,14),
+          macd: computeMACD(close,12,26,9),
+          bb: computeBB(close,20,2),
+          atr14: computeATR(high,low,close,14)
+        };
+      }
+
+      function computeSMA(arr, n) {
+        const out = Array(arr.length).fill(NaN);
+        let s = 0;
+        for (let i=0;i<arr.length;i++) { s += arr[i]; if (i>=n) s -= arr[i-n]; if (i>=n-1) out[i] = s/n; }
+        return out;
+      }
+      function computeEMA(arr, n) {
+        const out = Array(arr.length).fill(NaN);
+        const k = 2/(n+1);
+        let ema = arr[0] || 0;
+        for (let i=0;i<arr.length;i++) { ema = i===0 ? arr[0] : arr[i]*k + ema*(1-k); out[i]=ema; }
+        return out;
+      }
+      function computeRSI(arr, n=14) {
+        const out = Array(arr.length).fill(NaN);
+        let gains=0, losses=0;
+        for (let i=1;i<=n && i<arr.length;i++) {
+          const d = arr[i]-arr[i-1]; gains += Math.max(d,0); losses += Math.max(-d,0);
+        }
+        if (arr.length <= n) return out;
+        let ag = gains/n, al = losses/n;
+        out[n] = al===0 ? 100 : 100 - (100/(1+ag/al));
+        for (let i=n+1;i<arr.length;i++) {
+          const d = arr[i]-arr[i-1];
+          ag = (ag*(n-1)+Math.max(d,0))/n;
+          al = (al*(n-1)+Math.max(-d,0))/n;
+          out[i] = al===0 ? 100 : 100 - (100/(1+ag/al));
+        }
+        return out;
+      }
+      function computeMACD(arr, fast=12, slow=26, signal=9) {
+        const e1 = computeEMA(arr, fast), e2 = computeEMA(arr, slow);
+        const macd = arr.map((_,i)=>e1[i]-e2[i]);
+        const sig = computeEMA(macd.map(v=>Number.isFinite(v)?v:0), signal);
+        const hist = macd.map((v,i)=>v-sig[i]);
+        return { macd, signal: sig, hist };
+      }
+      function computeBB(arr, n=20, k=2) {
+        const mid = computeSMA(arr,n), upper = Array(arr.length).fill(NaN), lower = Array(arr.length).fill(NaN);
+        for (let i=n-1;i<arr.length;i++) {
+          const s = arr.slice(i-n+1, i+1);
+          const m = mid[i];
+          const variance = s.reduce((a,b)=>a+Math.pow(b-m,2),0)/n;
+          const sd = Math.sqrt(variance);
+          upper[i] = m + k*sd;
+          lower[i] = m - k*sd;
+        }
+        return { mid, upper, lower };
+      }
+      function computeATR(high, low, close, n=14) {
+        const tr = close.map((_,i)=> i===0 ? high[i]-low[i] : Math.max(high[i]-low[i], Math.abs(high[i]-close[i-1]), Math.abs(low[i]-close[i-1])));
+        return computeEMA(tr,n);
+      }
+      function autoFib(candles) {
+        const w = candles.slice(-120);
+        if (w.length < 20) return null;
+        const high = Math.max(...w.map(c=>c.high));
+        const low = Math.min(...w.map(c=>c.low));
+        return { high, low };
+      }
+      function detectWick(c) {
+        if (!c) return { ratio:0, spike:false };
+        const body = Math.max(1e-9, Math.abs(c.close - c.open));
+        const wick = (c.high - Math.max(c.open,c.close)) + (Math.min(c.open,c.close)-c.low);
+        const ratio = wick/body;
+        return { ratio, spike: ratio > 2.8 };
+      }
+      function pivot(candles) {
+        const c = candles.at(-2) || candles.at(-1);
+        const p = (c.high + c.low + c.close)/3;
+        return { p, r1: 2*p-c.low, s1: 2*p-c.high };
+      }
+      function psychLevels(price) {
+        const base = Math.round(price/1000)*1000;
+        return [base-1000, base, base+1000].map(x => fmt(x,0));
+      }
+      function mean(a){ return a.length ? a.reduce((x,y)=>x+y,0)/a.length : 0; }
+      function std(a){ const m = mean(a); return Math.sqrt(mean(a.map(x=>(x-m)*(x-m)))); }
+      function linSlope(a) {
+        const n = a.length;
+        const sx = (n-1)*n/2;
+        const sy = a.reduce((x,y)=>x+y,0);
+        const sxy = a.reduce((s,y,i)=>s+i*y,0);
+        const sx2 = a.reduce((s,_,i)=>s+i*i,0);
+        return (n*sxy - sx*sy) / Math.max(1e-9, (n*sx2 - sx*sx));
+      }
+      function flash(el) { el.style.transform = "scale(0.96)"; setTimeout(()=>el.style.transform="",120); }
+      function escapeHtml(s) { return s.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+
+    })();
+  </script>
+</body>
+</html>
